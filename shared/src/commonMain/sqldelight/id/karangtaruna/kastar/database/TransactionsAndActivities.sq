@@ -1,0 +1,297 @@
+CREATE TABLE activities (
+  id TEXT NOT NULL PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT,
+  location TEXT,
+  start_date TEXT,
+  end_date TEXT,
+  status TEXT NOT NULL DEFAULT 'PLANNED'
+    CHECK (status IN ('PLANNED','ONGOING','COMPLETED','CANCELLED')),
+  person_in_charge TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE activity_budget_items (
+  id TEXT NOT NULL PRIMARY KEY,
+  activity_id TEXT NOT NULL REFERENCES activities(id) ON DELETE RESTRICT,
+  name TEXT NOT NULL,
+  planned_amount INTEGER NOT NULL CHECK (planned_amount >= 0),
+  category_id TEXT REFERENCES categories(id) ON DELETE RESTRICT,
+  notes TEXT
+);
+
+CREATE TABLE transactions (
+  id TEXT NOT NULL PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  type TEXT NOT NULL CHECK (type IN ('OPENING_BALANCE','INCOME','EXPENSE','TRANSFER')),
+  purpose TEXT NOT NULL DEFAULT 'OPERATIONAL'
+    CHECK (purpose IN ('OPERATIONAL','OPENING_BALANCE','CASH_ADJUSTMENT','DUES_PAYMENT')),
+  status TEXT NOT NULL CHECK (status IN ('DRAFT','POSTED','VOIDED')),
+  category_id TEXT REFERENCES categories(id) ON DELETE RESTRICT,
+  activity_id TEXT REFERENCES activities(id) ON DELETE RESTRICT,
+  transaction_date TEXT NOT NULL,
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  counterparty TEXT,
+  description TEXT NOT NULL,
+  notes TEXT,
+  idempotency_key TEXT UNIQUE,
+  replaces_transaction_id TEXT REFERENCES transactions(id) ON DELETE RESTRICT,
+  cash_count_id TEXT,
+  created_by TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  posted_at TEXT,
+  voided_at TEXT,
+  voided_by TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  void_reason TEXT,
+  CHECK (
+    (type IN ('INCOME','EXPENSE') AND (category_id IS NOT NULL OR purpose = 'CASH_ADJUSTMENT'))
+    OR (type IN ('OPENING_BALANCE','TRANSFER'))
+  ),
+  CHECK (
+    purpose != 'CASH_ADJUSTMENT'
+    OR (type IN ('INCOME','EXPENSE') AND cash_count_id IS NOT NULL)
+  ),
+  CHECK (
+    (status != 'VOIDED')
+    OR (voided_at IS NOT NULL AND void_reason IS NOT NULL AND length(trim(void_reason)) > 0)
+  )
+);
+
+CREATE TABLE ledger_entries (
+  id TEXT NOT NULL PRIMARY KEY,
+  transaction_id TEXT NOT NULL REFERENCES transactions(id) ON DELETE RESTRICT,
+  account_id TEXT NOT NULL REFERENCES cash_accounts(id) ON DELETE RESTRICT,
+  direction TEXT NOT NULL CHECK (direction IN ('IN','OUT')),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE cash_counts (
+  id TEXT NOT NULL PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES cash_accounts(id) ON DELETE RESTRICT,
+  count_date TEXT NOT NULL,
+  system_amount INTEGER NOT NULL,
+  physical_amount INTEGER NOT NULL CHECK (physical_amount >= 0),
+  difference_amount INTEGER NOT NULL,
+  reason TEXT,
+  adjustment_transaction_id TEXT REFERENCES transactions(id) ON DELETE SET NULL,
+  created_by TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE transaction_templates (
+  id TEXT NOT NULL PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('INCOME','EXPENSE','TRANSFER')),
+  category_id TEXT REFERENCES categories(id) ON DELETE SET NULL,
+  default_account_id TEXT REFERENCES cash_accounts(id) ON DELETE SET NULL,
+  secondary_account_id TEXT REFERENCES cash_accounts(id) ON DELETE SET NULL,
+  default_description TEXT NOT NULL,
+  default_amount INTEGER CHECK (default_amount IS NULL OR default_amount > 0),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_transactions_date ON transactions(transaction_date);
+CREATE INDEX idx_transactions_status_date ON transactions(status, transaction_date);
+CREATE INDEX idx_transactions_type_status ON transactions(type, status);
+CREATE INDEX idx_transactions_purpose ON transactions(purpose, status);
+CREATE INDEX idx_ledger_account_transaction ON ledger_entries(account_id, transaction_id);
+CREATE INDEX idx_ledger_transaction ON ledger_entries(transaction_id);
+CREATE INDEX idx_cash_counts_account_date ON cash_counts(account_id, count_date);
+CREATE INDEX idx_transaction_templates_order ON transaction_templates(sort_order, name);
+
+selectAllActivities:
+SELECT * FROM activities ORDER BY COALESCE(start_date, created_at) DESC, name COLLATE NOCASE ASC;
+
+selectActivityById:
+SELECT * FROM activities WHERE id = ?;
+
+insertActivity:
+INSERT INTO activities(
+  id, name, description, location, start_date, end_date, status, person_in_charge, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateActivity:
+UPDATE activities
+SET name = ?, description = ?, location = ?, start_date = ?, end_date = ?, status = ?, person_in_charge = ?, updated_at = ?
+WHERE id = ?;
+
+deleteActivityById:
+DELETE FROM activities WHERE id = ?;
+
+countActivityTransactions:
+SELECT COUNT(*) FROM transactions WHERE activity_id = ?;
+
+selectAllBudgetItems:
+SELECT * FROM activity_budget_items ORDER BY activity_id ASC, id ASC;
+
+selectBudgetItemsByActivity:
+SELECT * FROM activity_budget_items WHERE activity_id = ? ORDER BY id ASC;
+
+insertBudgetItem:
+INSERT INTO activity_budget_items(
+  id, activity_id, name, planned_amount, category_id, notes
+) VALUES (?, ?, ?, ?, ?, ?);
+
+updateBudgetItem:
+UPDATE activity_budget_items
+SET name = ?, planned_amount = ?, category_id = ?, notes = ?
+WHERE id = ?;
+
+deleteBudgetItemById:
+DELETE FROM activity_budget_items WHERE id = ?;
+
+deleteBudgetItemsByActivity:
+DELETE FROM activity_budget_items WHERE activity_id = ?;
+
+selectAllTransactions:
+SELECT * FROM transactions ORDER BY transaction_date DESC, created_at DESC, id DESC;
+
+selectTransactionById:
+SELECT * FROM transactions WHERE id = ?;
+
+selectTransactionByCode:
+SELECT * FROM transactions WHERE code = ?;
+
+selectTransactionByIdempotencyKey:
+SELECT * FROM transactions WHERE idempotency_key = ?;
+
+selectRecentTransactions:
+SELECT * FROM transactions
+ORDER BY transaction_date DESC, created_at DESC, id DESC
+LIMIT ?;
+
+selectPostedOpeningBalanceForAccount:
+SELECT t.*
+FROM transactions t
+JOIN ledger_entries le ON le.transaction_id = t.id
+WHERE t.type = 'OPENING_BALANCE'
+  AND t.status != 'VOIDED'
+  AND le.account_id = ?;
+
+selectTransactionsByActivityPostedExpense:
+SELECT * FROM transactions
+WHERE activity_id = ? AND type = 'EXPENSE' AND status = 'POSTED'
+ORDER BY transaction_date DESC, created_at DESC;
+
+countTransactionsByPrefix:
+SELECT COUNT(*) FROM transactions WHERE code LIKE ? || '%';
+
+insertTransaction:
+INSERT INTO transactions(
+  id, code, type, purpose, status, category_id, activity_id, transaction_date, amount, counterparty,
+  description, notes, idempotency_key, replaces_transaction_id, cash_count_id,
+  created_by, created_at, updated_at, posted_at, voided_at, voided_by, void_reason
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateDraftTransaction:
+UPDATE transactions
+SET category_id = ?, activity_id = ?, transaction_date = ?, amount = ?, counterparty = ?,
+    description = ?, notes = ?, updated_at = ?
+WHERE id = ? AND status = 'DRAFT';
+
+markTransactionPosted:
+UPDATE transactions
+SET status = 'POSTED', posted_at = ?, updated_at = ?
+WHERE id = ? AND status = 'DRAFT';
+
+markTransactionVoided:
+UPDATE transactions
+SET status = 'VOIDED', voided_at = ?, voided_by = ?, void_reason = ?, updated_at = ?
+WHERE id = ? AND status = 'POSTED';
+
+deleteDraftTransactionById:
+DELETE FROM transactions WHERE id = ? AND status = 'DRAFT';
+
+selectAllLedgerEntries:
+SELECT * FROM ledger_entries ORDER BY created_at ASC, id ASC;
+
+selectLedgerEntriesByTransaction:
+SELECT * FROM ledger_entries WHERE transaction_id = ? ORDER BY direction DESC, id ASC;
+
+selectPostedLedgerEntriesWithTransaction:
+SELECT
+  le.id AS entry_id,
+  le.transaction_id,
+  le.account_id,
+  le.direction,
+  le.amount,
+  le.created_at AS entry_created_at,
+  t.code AS transaction_code,
+  t.type AS transaction_type,
+  t.purpose AS transaction_purpose,
+  t.status AS transaction_status,
+  t.category_id,
+  t.activity_id,
+  t.transaction_date,
+  t.counterparty,
+  t.description,
+  t.created_at AS transaction_created_at
+FROM ledger_entries le
+JOIN transactions t ON t.id = le.transaction_id
+WHERE t.status = 'POSTED'
+ORDER BY t.transaction_date ASC, t.created_at ASC, le.id ASC;
+
+selectAccountBalancesPosted:
+SELECT
+  le.account_id,
+  COALESCE(SUM(CASE WHEN le.direction = 'IN' THEN le.amount ELSE -le.amount END), 0) AS balance
+FROM ledger_entries le
+JOIN transactions t ON t.id = le.transaction_id
+WHERE t.status = 'POSTED'
+GROUP BY le.account_id;
+
+selectSingleAccountBalancePosted:
+SELECT
+  COALESCE(SUM(CASE WHEN le.direction = 'IN' THEN le.amount ELSE -le.amount END), 0) AS balance
+FROM ledger_entries le
+JOIN transactions t ON t.id = le.transaction_id
+WHERE t.status = 'POSTED' AND le.account_id = ?;
+
+insertLedgerEntry:
+INSERT INTO ledger_entries(
+  id, transaction_id, account_id, direction, amount, created_at
+) VALUES (?, ?, ?, ?, ?, ?);
+
+deleteLedgerEntriesByTransaction:
+DELETE FROM ledger_entries WHERE transaction_id = ?;
+
+selectAllCashCounts:
+SELECT * FROM cash_counts ORDER BY count_date DESC, created_at DESC;
+
+selectCashCountById:
+SELECT * FROM cash_counts WHERE id = ?;
+
+insertCashCount:
+INSERT INTO cash_counts(
+  id, account_id, count_date, system_amount, physical_amount, difference_amount, reason,
+  adjustment_transaction_id, created_by, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateCashCountAdjustmentLink:
+UPDATE cash_counts
+SET adjustment_transaction_id = ?, reason = ?
+WHERE id = ?;
+
+selectAllTransactionTemplates:
+SELECT * FROM transaction_templates ORDER BY sort_order ASC, name COLLATE NOCASE ASC;
+
+selectTransactionTemplateById:
+SELECT * FROM transaction_templates WHERE id = ?;
+
+insertTransactionTemplate:
+INSERT INTO transaction_templates(
+  id, name, type, category_id, default_account_id, secondary_account_id, default_description, default_amount, sort_order, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateTransactionTemplate:
+UPDATE transaction_templates
+SET name = ?, type = ?, category_id = ?, default_account_id = ?, secondary_account_id = ?, default_description = ?, default_amount = ?, sort_order = ?, updated_at = ?
+WHERE id = ?;
+
+deleteTransactionTemplateById:
+DELETE FROM transaction_templates WHERE id = ?;

@@ -1,0 +1,118 @@
+CREATE TABLE book_periods (
+  id TEXT NOT NULL PRIMARY KEY,
+  period_key TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  start_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('OPEN','CLOSED')),
+  latest_revision INTEGER NOT NULL DEFAULT 0,
+  closed_at TEXT,
+  closed_by TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  reopened_at TEXT,
+  reopened_by TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  reopen_reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE period_events (
+  id TEXT NOT NULL PRIMARY KEY,
+  period_id TEXT NOT NULL REFERENCES book_periods(id) ON DELETE RESTRICT,
+  event_type TEXT NOT NULL CHECK (event_type IN ('CLOSE','REOPEN')),
+  revision INTEGER NOT NULL,
+  snapshot_json TEXT,
+  reason TEXT,
+  actor_user_id TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE import_batches (
+  id TEXT NOT NULL PRIMARY KEY,
+  import_type TEXT NOT NULL CHECK (
+    import_type IN ('MEMBERS','CASH_ACCOUNTS','CATEGORIES','DUES_TYPES','TRANSACTIONS','HISTORICAL_CUTOFF','DUES_PAYMENTS')
+  ),
+  file_name TEXT NOT NULL,
+  file_sha256 TEXT NOT NULL,
+  total_rows INTEGER NOT NULL,
+  valid_rows INTEGER NOT NULL,
+  invalid_rows INTEGER NOT NULL,
+  duplicate_rows INTEGER NOT NULL,
+  committed_rows INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('COMMITTED','REJECTED','ROLLED_BACK')),
+  actor_user_id TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE import_row_results (
+  id TEXT NOT NULL PRIMARY KEY,
+  batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+  row_number INTEGER NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('IMPORTED','DUPLICATE_SKIPPED','INVALID','CUTOFF_REJECTED')),
+  entity_id TEXT,
+  message TEXT
+);
+
+CREATE INDEX idx_book_periods_dates ON book_periods(start_date, end_date, status);
+CREATE INDEX idx_period_events_period ON period_events(period_id, revision DESC);
+CREATE INDEX idx_import_batches_created ON import_batches(created_at DESC);
+CREATE INDEX idx_import_rows_batch ON import_row_results(batch_id, row_number ASC);
+
+selectAllBookPeriods:
+SELECT * FROM book_periods ORDER BY start_date DESC;
+
+selectBookPeriodById:
+SELECT * FROM book_periods WHERE id = ?;
+
+selectBookPeriodByKey:
+SELECT * FROM book_periods WHERE period_key = ?;
+
+selectClosedPeriodsContainingDate:
+SELECT * FROM book_periods
+WHERE status = 'CLOSED' AND :targetDate >= start_date AND :targetDate <= end_date;
+
+insertBookPeriod:
+INSERT INTO book_periods(
+  id, period_key, label, start_date, end_date, status, latest_revision,
+  closed_at, closed_by, reopened_at, reopened_by, reopen_reason, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+markBookPeriodClosed:
+UPDATE book_periods
+SET status = 'CLOSED', latest_revision = ?, closed_at = ?, closed_by = ?, updated_at = ?
+WHERE id = ?;
+
+markBookPeriodReopened:
+UPDATE book_periods
+SET status = 'OPEN', reopened_at = ?, reopened_by = ?, reopen_reason = ?, updated_at = ?
+WHERE id = ?;
+
+selectPeriodEventsByPeriod:
+SELECT * FROM period_events WHERE period_id = ? ORDER BY revision DESC, created_at DESC;
+
+selectAllPeriodEvents:
+SELECT * FROM period_events ORDER BY created_at ASC;
+
+insertPeriodEvent:
+INSERT INTO period_events(
+  id, period_id, event_type, revision, snapshot_json, reason, actor_user_id, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+selectAllImportBatches:
+SELECT * FROM import_batches ORDER BY created_at DESC;
+
+insertImportBatch:
+INSERT INTO import_batches(
+  id, import_type, file_name, file_sha256, total_rows, valid_rows, invalid_rows,
+  duplicate_rows, committed_rows, status, actor_user_id, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectImportRowResultsByBatch:
+SELECT * FROM import_row_results WHERE batch_id = ? ORDER BY row_number ASC;
+
+selectAllImportRowResults:
+SELECT * FROM import_row_results ORDER BY batch_id ASC, row_number ASC;
+
+insertImportRowResult:
+INSERT INTO import_row_results(
+  id, batch_id, row_number, status, entity_id, message
+) VALUES (?, ?, ?, ?, ?, ?);

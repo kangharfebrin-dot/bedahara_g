@@ -1,0 +1,209 @@
+CREATE TABLE dues_types (
+  id TEXT NOT NULL PRIMARY KEY,
+  name TEXT NOT NULL,
+  default_amount INTEGER NOT NULL CHECK (default_amount > 0),
+  frequency TEXT NOT NULL CHECK (frequency IN ('WEEKLY','MONTHLY','QUARTERLY','YEARLY','CUSTOM')),
+  due_day INTEGER,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE dues_bills (
+  id TEXT NOT NULL PRIMARY KEY,
+  member_id TEXT NOT NULL REFERENCES members(id) ON DELETE RESTRICT,
+  dues_type_id TEXT NOT NULL REFERENCES dues_types(id) ON DELETE RESTRICT,
+  period_key TEXT NOT NULL,
+  amount_due INTEGER NOT NULL CHECK (amount_due > 0),
+  due_date TEXT,
+  status_override TEXT CHECK (status_override IN ('WAIVED')),
+  waive_reason TEXT,
+  waived_by TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  waived_at TEXT,
+  created_at TEXT NOT NULL,
+  created_by TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  UNIQUE(member_id, dues_type_id, period_key),
+  CHECK (
+    (status_override IS NULL)
+    OR (status_override = 'WAIVED' AND waive_reason IS NOT NULL AND waived_at IS NOT NULL)
+  )
+);
+
+CREATE TABLE dues_payments (
+  id TEXT NOT NULL PRIMARY KEY,
+  bill_id TEXT NOT NULL REFERENCES dues_bills(id) ON DELETE RESTRICT,
+  transaction_id TEXT NOT NULL UNIQUE REFERENCES transactions(id) ON DELETE RESTRICT,
+  amount_paid INTEGER NOT NULL CHECK (amount_paid > 0),
+  paid_at TEXT NOT NULL,
+  idempotency_key TEXT UNIQUE,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE attachments (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_type TEXT NOT NULL CHECK (owner_type IN ('TRANSACTION','ACTIVITY','MEMBER','CASH_COUNT')),
+  owner_id TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  relative_path TEXT NOT NULL UNIQUE,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+  sha256 TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE audit_logs (
+  id TEXT NOT NULL PRIMARY KEY,
+  actor_user_id TEXT REFERENCES local_users(id) ON DELETE RESTRICT,
+  action TEXT NOT NULL,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX idx_dues_bills_member_period ON dues_bills(member_id, period_key);
+CREATE INDEX idx_dues_bills_type_period ON dues_bills(dues_type_id, period_key);
+CREATE INDEX idx_dues_payments_bill ON dues_payments(bill_id);
+CREATE INDEX idx_attachments_owner ON attachments(owner_type, owner_id);
+CREATE INDEX idx_audit_entity_created ON audit_logs(entity_type, entity_id, created_at);
+CREATE INDEX idx_audit_created_at ON audit_logs(created_at);
+
+selectAllDuesTypes:
+SELECT * FROM dues_types ORDER BY is_active DESC, name COLLATE NOCASE ASC;
+
+selectActiveDuesTypes:
+SELECT * FROM dues_types WHERE is_active = 1 ORDER BY name COLLATE NOCASE ASC;
+
+selectDuesTypeById:
+SELECT * FROM dues_types WHERE id = ?;
+
+insertDuesType:
+INSERT INTO dues_types(
+  id, name, default_amount, frequency, due_day, is_active, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+updateDuesType:
+UPDATE dues_types
+SET name = ?, default_amount = ?, frequency = ?, due_day = ?, is_active = ?, updated_at = ?
+WHERE id = ?;
+
+countDuesTypeBills:
+SELECT COUNT(*) FROM dues_bills WHERE dues_type_id = ?;
+
+deleteDuesTypeById:
+DELETE FROM dues_types WHERE id = ?;
+
+selectAllDuesBills:
+SELECT * FROM dues_bills ORDER BY period_key DESC, created_at DESC;
+
+selectDuesBillById:
+SELECT * FROM dues_bills WHERE id = ?;
+
+selectDuesBillByUniqueKey:
+SELECT * FROM dues_bills
+WHERE member_id = ? AND dues_type_id = ? AND period_key = ?;
+
+selectDuesBillsByPeriod:
+SELECT * FROM dues_bills
+WHERE (:periodKey IS NULL OR period_key = :periodKey)
+  AND (:duesTypeId IS NULL OR dues_type_id = :duesTypeId)
+  AND (:memberId IS NULL OR member_id = :memberId)
+ORDER BY period_key DESC, created_at ASC;
+
+insertDuesBill:
+INSERT INTO dues_bills(
+  id, member_id, dues_type_id, period_key, amount_due, due_date,
+  status_override, waive_reason, waived_by, waived_at, created_at, created_by
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+waiveDuesBill:
+UPDATE dues_bills
+SET status_override = 'WAIVED', waive_reason = ?, waived_by = ?, waived_at = ?
+WHERE id = ?;
+
+selectAllDuesPayments:
+SELECT * FROM dues_payments ORDER BY paid_at ASC, created_at ASC;
+
+countAnyPaymentsForBill:
+SELECT COUNT(*) FROM dues_payments WHERE bill_id = ?;
+
+selectDuesPaymentByIdempotencyKey:
+SELECT * FROM dues_payments WHERE idempotency_key = ?;
+
+selectDuesPaymentsByBillWithStatus:
+SELECT
+  dp.id,
+  dp.bill_id,
+  dp.transaction_id,
+  dp.amount_paid,
+  dp.paid_at,
+  dp.idempotency_key,
+  dp.created_at,
+  t.code AS transaction_code,
+  t.status AS transaction_status
+FROM dues_payments dp
+JOIN transactions t ON t.id = dp.transaction_id
+WHERE dp.bill_id = ?
+ORDER BY dp.paid_at ASC, dp.created_at ASC;
+
+selectAllPostedPaymentTotalsByBill:
+SELECT
+  dp.bill_id,
+  COALESCE(SUM(dp.amount_paid), 0) AS total_paid
+FROM dues_payments dp
+JOIN transactions t ON t.id = dp.transaction_id
+WHERE t.status = 'POSTED'
+GROUP BY dp.bill_id;
+
+selectPostedPaymentTotalForBill:
+SELECT COALESCE(SUM(dp.amount_paid), 0) AS total_paid
+FROM dues_payments dp
+JOIN transactions t ON t.id = dp.transaction_id
+WHERE dp.bill_id = ? AND t.status = 'POSTED';
+
+selectDuesPaymentByTransaction:
+SELECT * FROM dues_payments WHERE transaction_id = ?;
+
+insertDuesPayment:
+INSERT INTO dues_payments(
+  id, bill_id, transaction_id, amount_paid, paid_at, idempotency_key, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+selectAllAttachments:
+SELECT * FROM attachments ORDER BY created_at ASC;
+
+selectAttachmentsByOwner:
+SELECT * FROM attachments
+WHERE owner_type = ? AND owner_id = ?
+ORDER BY created_at ASC;
+
+selectAttachmentById:
+SELECT * FROM attachments WHERE id = ?;
+
+insertAttachment:
+INSERT INTO attachments(
+  id, owner_type, owner_id, file_name, relative_path, mime_type, size_bytes, sha256, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteAttachmentById:
+DELETE FROM attachments WHERE id = ?;
+
+deleteAttachmentsByOwner:
+DELETE FROM attachments WHERE owner_type = ? AND owner_id = ?;
+
+selectAllAuditLogs:
+SELECT * FROM audit_logs ORDER BY created_at DESC;
+
+selectAuditLogsFiltered:
+SELECT * FROM audit_logs
+WHERE (:entityType IS NULL OR entity_type = :entityType)
+  AND (:entityId IS NULL OR entity_id = :entityId)
+ORDER BY created_at DESC
+LIMIT :limitCount;
+
+insertAuditLog:
+INSERT INTO audit_logs(
+  id, actor_user_id, action, entity_type, entity_id, before_json, after_json, reason, created_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);

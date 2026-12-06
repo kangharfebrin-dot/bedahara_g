@@ -1,0 +1,114 @@
+CREATE TABLE organization (
+  id TEXT NOT NULL PRIMARY KEY,
+  name TEXT NOT NULL,
+  region TEXT,
+  address TEXT,
+  chair_name TEXT,
+  treasurer_name TEXT,
+  term_start TEXT,
+  term_end TEXT,
+  currency_code TEXT NOT NULL DEFAULT 'IDR',
+  cut_off_date TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE local_users (
+  id TEXT NOT NULL PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('ADMIN','TREASURER','CHAIR','SECRETARY','MEMBER_VIEWER')),
+  credential_hash TEXT NOT NULL,
+  credential_salt TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  created_at TEXT NOT NULL,
+  last_login_at TEXT
+);
+
+CREATE TABLE app_settings (
+  key TEXT NOT NULL PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE backup_history (
+  id TEXT NOT NULL PRIMARY KEY,
+  file_name TEXT NOT NULL,
+  backup_format_version INTEGER NOT NULL,
+  schema_version INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('SUCCESS','FAILED','RESTORED','PENDING_SAVE')),
+  file_size INTEGER,
+  checksum TEXT,
+  saved_confirmed_at TEXT
+);
+
+selectOrganization:
+SELECT * FROM organization LIMIT 1;
+
+selectAllOrganizations:
+SELECT * FROM organization;
+
+upsertOrganization:
+INSERT OR REPLACE INTO organization(
+  id, name, region, address, chair_name, treasurer_name, term_start, term_end, currency_code, cut_off_date, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+selectAllLocalUsers:
+SELECT * FROM local_users ORDER BY created_at ASC;
+
+selectActiveLocalUsers:
+SELECT * FROM local_users WHERE is_active = 1 ORDER BY created_at ASC;
+
+selectLocalUserById:
+SELECT * FROM local_users WHERE id = ?;
+
+insertLocalUser:
+INSERT INTO local_users(
+  id, display_name, role, credential_hash, credential_salt, is_active, created_at, last_login_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+updateLocalUser:
+UPDATE local_users
+SET display_name = ?, role = ?, credential_hash = ?, credential_salt = ?, is_active = ?
+WHERE id = ?;
+
+deactivateAllUsersExcept:
+UPDATE local_users
+SET is_active = CASE WHEN id = ? THEN 1 ELSE 0 END;
+
+updateLastLogin:
+UPDATE local_users
+SET last_login_at = ?
+WHERE id = ?;
+
+selectAllSettings:
+SELECT * FROM app_settings ORDER BY key ASC;
+
+selectSettingByKey:
+SELECT * FROM app_settings WHERE key = ?;
+
+upsertSetting:
+INSERT OR REPLACE INTO app_settings(key, value, updated_at)
+VALUES (?, ?, ?);
+
+selectAllBackupHistory:
+SELECT * FROM backup_history ORDER BY created_at DESC;
+
+selectLastSuccessfulBackup:
+SELECT * FROM backup_history
+WHERE status = 'SUCCESS' AND saved_confirmed_at IS NOT NULL
+ORDER BY saved_confirmed_at DESC, created_at DESC
+LIMIT 1;
+
+selectBackupHistoryById:
+SELECT * FROM backup_history WHERE id = ?;
+
+insertBackupHistory:
+INSERT INTO backup_history(
+  id, file_name, backup_format_version, schema_version, created_at, status, file_size, checksum, saved_confirmed_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+confirmBackupHistorySaved:
+UPDATE backup_history
+SET status = 'SUCCESS', file_name = ?, saved_confirmed_at = ?
+WHERE id = ?;

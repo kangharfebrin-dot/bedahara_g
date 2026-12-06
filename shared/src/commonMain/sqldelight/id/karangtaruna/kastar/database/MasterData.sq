@@ -1,0 +1,132 @@
+CREATE TABLE members (
+  id TEXT NOT NULL PRIMARY KEY,
+  member_number TEXT,
+  full_name TEXT NOT NULL,
+  phone TEXT,
+  address TEXT,
+  joined_on TEXT,
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','INACTIVE')),
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT
+);
+
+CREATE UNIQUE INDEX idx_members_number_unique
+ON members(member_number) WHERE member_number IS NOT NULL;
+
+CREATE INDEX idx_members_name ON members(full_name);
+
+CREATE TABLE cash_accounts (
+  id TEXT NOT NULL PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('CASH','BANK','EWALLET','OTHER')),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived_at TEXT
+);
+
+CREATE TABLE categories (
+  id TEXT NOT NULL PRIMARY KEY,
+  name TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('INCOME','EXPENSE')),
+  is_system INTEGER NOT NULL DEFAULT 0 CHECK (is_system IN (0,1)),
+  is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0,1)),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+selectAllMembers:
+SELECT * FROM members ORDER BY status ASC, full_name COLLATE NOCASE ASC;
+
+selectMembersByStatus:
+SELECT * FROM members WHERE status = ? ORDER BY full_name COLLATE NOCASE ASC;
+
+selectMemberById:
+SELECT * FROM members WHERE id = ?;
+
+selectMemberByNumber:
+SELECT * FROM members WHERE member_number = ?;
+
+searchMembers:
+SELECT * FROM members
+WHERE (:statusFilter IS NULL OR status = :statusFilter)
+  AND (
+    full_name LIKE '%' || :query || '%'
+    OR COALESCE(member_number, '') LIKE '%' || :query || '%'
+    OR COALESCE(phone, '') LIKE '%' || :query || '%'
+  )
+ORDER BY status ASC, full_name COLLATE NOCASE ASC;
+
+insertMember:
+INSERT INTO members(
+  id, member_number, full_name, phone, address, joined_on, status, notes, created_at, updated_at, archived_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+updateMember:
+UPDATE members
+SET member_number = ?, full_name = ?, phone = ?, address = ?, joined_on = ?, status = ?, notes = ?, updated_at = ?, archived_at = ?
+WHERE id = ?;
+
+deleteMemberById:
+DELETE FROM members WHERE id = ?;
+
+countMemberBills:
+SELECT COUNT(*) FROM dues_bills WHERE member_id = ?;
+
+selectAllCashAccounts:
+SELECT * FROM cash_accounts ORDER BY is_active DESC, created_at ASC;
+
+selectActiveCashAccounts:
+SELECT * FROM cash_accounts WHERE is_active = 1 ORDER BY created_at ASC;
+
+selectCashAccountById:
+SELECT * FROM cash_accounts WHERE id = ?;
+
+insertCashAccount:
+INSERT INTO cash_accounts(
+  id, name, type, is_active, created_at, updated_at, archived_at
+) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+updateCashAccount:
+UPDATE cash_accounts
+SET name = ?, type = ?, is_active = ?, updated_at = ?, archived_at = ?
+WHERE id = ?;
+
+deleteCashAccountById:
+DELETE FROM cash_accounts WHERE id = ?;
+
+countAccountLedgerEntries:
+SELECT COUNT(*) FROM ledger_entries WHERE account_id = ?;
+
+selectAllCategories:
+SELECT * FROM categories ORDER BY direction ASC, sort_order ASC, name COLLATE NOCASE ASC;
+
+selectCategoriesByDirection:
+SELECT * FROM categories
+WHERE direction = ? AND (:activeOnly = 0 OR is_active = 1)
+ORDER BY sort_order ASC, name COLLATE NOCASE ASC;
+
+selectCategoryById:
+SELECT * FROM categories WHERE id = ?;
+
+insertCategory:
+INSERT INTO categories(
+  id, name, direction, is_system, is_active, sort_order, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+updateCategory:
+UPDATE categories
+SET name = ?, is_active = ?, sort_order = ?, updated_at = ?
+WHERE id = ?;
+
+deleteCategoryById:
+DELETE FROM categories WHERE id = ?;
+
+countCategoryTransactions:
+SELECT COUNT(*) FROM transactions WHERE category_id = ?;
+
+countCategoryBudgetItems:
+SELECT COUNT(*) FROM activity_budget_items WHERE category_id = ?;
