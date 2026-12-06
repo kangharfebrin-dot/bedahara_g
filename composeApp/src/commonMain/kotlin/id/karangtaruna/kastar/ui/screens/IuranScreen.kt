@@ -32,6 +32,8 @@ import id.karangtaruna.kastar.ui.theme.KasTarThemeTokens
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IuranScreen(
+    subTabIndex: Int,
+    onSelectSubTab: (Int) -> Unit,
     currentPeriodKey: String,
     onPeriodKeyChange: (String) -> Unit,
     duesTypes: List<DuesType>,
@@ -55,7 +57,6 @@ fun IuranScreen(
     onArchiveMember: (memberId: String) -> Unit
 ) {
     val c = KasTarThemeTokens.colors
-    var subTabIndex by remember { mutableStateOf(0) } // 0 = Tagihan, 1 = Anggota
     var showAddDuesTypeDialog by remember { mutableStateOf(false) }
     var partialTargetBill by remember { mutableStateOf<DuesBillDetail?>(null) }
     var waiveTargetBill by remember { mutableStateOf<DuesBillDetail?>(null) }
@@ -66,14 +67,14 @@ fun IuranScreen(
         PrimaryTabRow(selectedTabIndex = subTabIndex) {
             Tab(
                 selected = subTabIndex == 0,
-                onClick = { subTabIndex = 0 },
+                onClick = { onSelectSubTab(0) },
                 text = { Text("Tagihan (${bills.size})", fontWeight = FontWeight.Bold) },
                 icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null) },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             )
             Tab(
                 selected = subTabIndex == 1,
-                onClick = { subTabIndex = 1 },
+                onClick = { onSelectSubTab(1) },
                 text = { Text("Anggota (${members.size})", fontWeight = FontWeight.Bold) },
                 icon = { Icon(Icons.Default.People, contentDescription = null) },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)

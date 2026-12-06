@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
@@ -12,6 +13,7 @@ import id.karangtaruna.kastar.app.KasTarContainer
 import id.karangtaruna.kastar.platform.AndroidPrivateAttachmentStorage
 import id.karangtaruna.kastar.platform.AndroidSqlDriverProvider
 import id.karangtaruna.kastar.ui.KasTarApp
+import id.karangtaruna.kastar.ui.platform.BackNavigationController
 import id.karangtaruna.kastar.ui.platform.PickedDeviceFile
 import id.karangtaruna.kastar.ui.platform.SystemFileActions
 import java.io.File
@@ -19,6 +21,7 @@ import java.io.File
 class MainActivity : ComponentActivity(), SystemFileActions {
 
     private lateinit var container: KasTarContainer
+    private val backNavigationController = BackNavigationController()
 
     private var pendingSaveBytes: ByteArray? = null
     private var pendingSaveCallback: ((String?) -> Unit)? = null
@@ -82,10 +85,24 @@ class MainActivity : ComponentActivity(), SystemFileActions {
             attachmentStorage = AndroidPrivateAttachmentStorage(applicationContext)
         )
 
+        // Integrasi tombol & gesture Back Android melalui OnBackPressedDispatcher.
+        // Callback tetap aktif selama aplikasi berada di foreground dan tidak pernah memanggil finish().
+        // Ketika aplikasi eksternal (file picker / Share Sheet / WhatsApp) aktif di foreground,
+        // Android otomatis mengarahkan Back ke aplikasi eksternal tersebut terlebih dahulu.
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    backNavigationController.dispatchBack()
+                }
+            }
+        )
+
         setContent {
             KasTarApp(
                 container = container,
-                fileActions = this
+                fileActions = this,
+                backNavigationController = backNavigationController
             )
         }
     }

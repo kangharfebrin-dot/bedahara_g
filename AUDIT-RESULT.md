@@ -33,3 +33,31 @@ Seluruh nama tabel baseline dipertahankan agar backup versi 1/2 dapat dipulihkan
 - Tabel dipertahankan & diperkaya non-destruktif: `organization`, `local_users`, `app_settings`, `backup_history`, `members`, `cash_accounts`, `categories`, `activities`, `activity_budget_items`, `transactions`, `ledger_entries`, `transaction_templates`, `dues_types`, `dues_bills`, `dues_payments`, `attachments`, `audit_logs`.
 - Tabel operasional v3 yang ditambahkan: `cash_counts`, `book_periods`, `period_events`, `import_batches`, `import_row_results`.
 - File migrasi SQLDelight (`1.sqm`, `2.sqm`) disertakan untuk menjamin jalur upgrade skema v1 -> v2 -> v3 tetap tervalidasi.
+
+---
+
+## 3. Verifikasi Android System Back Button & Navigasi Bertingkat (6 Desember 2026)
+
+### Implementasi
+- **KMP Bridge (`commonMain`)**: `composeApp/src/commonMain/kotlin/id/karangtaruna/kastar/ui/platform/BackNavigationBridge.kt` (`BackNavigationController`) dan state back stack terpusat `composeApp/src/commonMain/kotlin/id/karangtaruna/kastar/ui/navigation/KasTarNavigator.kt` (`KasTarNavigationState`).
+- **Android Integration (`androidMain`)**: `composeApp/src/androidMain/kotlin/id/karangtaruna/kastar/MainActivity.kt` mendaftarkan `OnBackPressedCallback(true)` pada `onBackPressedDispatcher` tanpa memanggil `finish()`, `finishAffinity()`, `System.exit()`, atau `exitProcess()`.
+- **State Terbaru & Konfirmasi Form**: `KasTarApp.kt` menggunakan `rememberUpdatedState` + `DisposableEffect(backNavigationController)` untuk mencegah stale closure; `TransactionFormDialog` melacak perubahan belum disimpan dan menampilkan dialog `"Batalkan perubahan?"` dengan tombol `SIMPAN DRAFT`, `BUANG PERUBAHAN`, dan `LANJUTKAN EDIT`.
+
+### Hasil Pengujian Unit (`:composeApp:testDebugUnitTest`)
+- `KasTarNavigatorTest.fullTabAndSubmenuBackStackMatchesSpecification` — **PASS**
+- `KasTarNavigatorTest.iuranSubTabAnggotaReturnsToTagihanWhenCameFromTagihan` — **PASS**
+- `KasTarNavigatorTest.emptyHistoryOutsideBerandaFallsBackToBeranda` — **PASS**
+
+### Hasil Pengujian Perangkat Android Nyata (`ZP2222694G` via USB / ADB `KEYCODE_BACK` + `uiautomator`)
+- **Rantai Tab + Submenu + Sub-tab**: `Beranda → Transaksi → Iuran → Anggota → Lainnya → Backup & Restore`, kemudian tekan Back berulang:
+  - Back #1: `Backup & Restore → Hub Lainnya` — **PASS** (`HUB=True`)
+  - Back #2: `Hub Lainnya → Iuran (Anggota)` — **PASS** (`IURAN_ANGGOTA=True`)
+  - Back #3: `Iuran (Anggota) → Iuran (Tagihan)` — **PASS** (`TAGIHAN=True`)
+  - Back #4: `Iuran → Transaksi` — **PASS** (`TRANSAKSI=True`)
+  - Back #5: `Transaksi → Beranda` — **PASS** (`BERANDA=True`)
+  - Back #6 (pada Beranda): aplikasi **tidak tertutup**, tetap di `id.karangtaruna.kastar/.MainActivity` dengan Snackbar `"Anda berada di Beranda. Gunakan tombol Home untuk berpindah aplikasi."` — **PASS** (`STAY_BERANDA=True`)
+- **Submenu Laporan**: `Beranda → Lainnya → Laporan & Ekspor → Back (Hub Lainnya) → Back (Beranda)` — **PASS** (`AT_REPORT=True`, `TO_HUB=True`, `TO_BERANDA=True`)
+- **Form Transaksi (Bersih & Berubah)**:
+  - Back pada form kosong menutup form kembali ke Beranda — **PASS** (`CLEAN_BACK=True`)
+  - Back setelah mengubah nominal (`+10rb`) memunculkan dialog `"Batalkan perubahan?"` dengan tombol `SIMPAN DRAFT`, `BUANG PERUBAHAN`, `LANJUTKAN EDIT`, lalu `BUANG PERUBAHAN` kembali ke Beranda — **PASS** (`CONFIRM=True`, `DISCARD=True`, `BACK_BERANDA=True`)
+- **Catatan Skenario Eksternal & Kunci**: Perilaku Back pada File Picker / Share Sheet / WhatsApp diserahkan ke OS Android karena `OnBackPressedCallback` hanya aktif saat `MainActivity` berada di foreground; proteksi Back pada layar Setup Awal, Migrasi Operator, dan Layar Kunci PIN telah diimplementasikan pada handler `KasTarApp.kt` (tidak keluar aplikasi dan tidak melewati gerbang keamanan) dan siap diuji langsung saat PIN diaktifkan atau pada instalasi baru.

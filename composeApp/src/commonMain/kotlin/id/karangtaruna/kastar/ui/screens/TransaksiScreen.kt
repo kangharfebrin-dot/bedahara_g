@@ -202,58 +202,98 @@ fun TransactionFormDialog(
     onSubmit: (SaveFinancialTransactionCommand) -> Unit
 ) {
     val c = KasTarThemeTokens.colors
-    var selectedType by remember(initialType, existingDraft) {
-        mutableStateOf(existingDraft?.transaction?.type ?: initialType)
-    }
-    var amountRaw by remember {
-        mutableStateOf(
-            existingDraft?.transaction?.amount?.toString()
-                ?: replacesVoidedTx?.transaction?.amount?.toString()
-                ?: prefillAmount?.toString()
-                ?: ""
-        )
-    }
-    var txDate by remember {
-        mutableStateOf(existingDraft?.transaction?.transactionDate ?: replacesVoidedTx?.transaction?.transactionDate ?: defaultDate)
-    }
-    var primaryAccountId by remember(activeAccounts) {
-        val draftPrimary = existingDraft?.entries?.firstOrNull {
-            if (existingDraft.transaction.type == TransactionType.TRANSFER) it.direction == LedgerDirection.OUT else true
-        }?.accountId
-        mutableStateOf(draftPrimary ?: prefillAccountId ?: activeAccounts.firstOrNull()?.id.orEmpty())
-    }
-    var secondaryAccountId by remember(activeAccounts) {
-        val draftSec = existingDraft?.entries?.firstOrNull { it.direction == LedgerDirection.IN }?.accountId
-        mutableStateOf(
-            draftSec ?: prefillSecondaryAccountId
-                ?: activeAccounts.drop(1).firstOrNull()?.id
-                ?: activeAccounts.firstOrNull()?.id.orEmpty()
-        )
-    }
+    val initialSelectedType = existingDraft?.transaction?.type ?: initialType
+    val initialAmountRaw = existingDraft?.transaction?.amount?.toString()
+        ?: replacesVoidedTx?.transaction?.amount?.toString()
+        ?: prefillAmount?.toString()
+        ?: ""
+    val initialDateVal = existingDraft?.transaction?.transactionDate
+        ?: replacesVoidedTx?.transaction?.transactionDate
+        ?: defaultDate
+    val initialPrimaryAcc = existingDraft?.entries?.firstOrNull {
+        if (existingDraft.transaction.type == TransactionType.TRANSFER) it.direction == LedgerDirection.OUT else true
+    }?.accountId ?: prefillAccountId ?: activeAccounts.firstOrNull()?.id.orEmpty()
+    val initialSecondaryAcc = existingDraft?.entries?.firstOrNull { it.direction == LedgerDirection.IN }?.accountId
+        ?: prefillSecondaryAccountId
+        ?: activeAccounts.drop(1).firstOrNull()?.id
+        ?: activeAccounts.firstOrNull()?.id.orEmpty()
+    val initialDescVal = existingDraft?.transaction?.description
+        ?: replacesVoidedTx?.transaction?.description
+        ?: prefillDescription
+    val initialCounterpartyVal = existingDraft?.transaction?.counterparty.orEmpty()
+    val initialNotesVal = existingDraft?.transaction?.notes.orEmpty()
+    val initialActivityId = existingDraft?.transaction?.activityId
+
+    var selectedType by remember(initialType, existingDraft) { mutableStateOf(initialSelectedType) }
+    var amountRaw by remember { mutableStateOf(initialAmountRaw) }
+    var txDate by remember { mutableStateOf(initialDateVal) }
+    var primaryAccountId by remember(activeAccounts) { mutableStateOf(initialPrimaryAcc) }
+    var secondaryAccountId by remember(activeAccounts) { mutableStateOf(initialSecondaryAcc) }
 
     val currentCategoryOptions = if (selectedType == TransactionType.INCOME) incomeCategories else expenseCategories
-    var categoryId by remember(selectedType, currentCategoryOptions) {
-        val candidate = existingDraft?.transaction?.categoryId ?: prefillCategoryId ?: replacesVoidedTx?.transaction?.categoryId
-        mutableStateOf(
-            currentCategoryOptions.firstOrNull { it.id == candidate }?.id
-                ?: currentCategoryOptions.firstOrNull()?.id.orEmpty()
-        )
-    }
-    var activityId by remember { mutableStateOf(existingDraft?.transaction?.activityId) }
-    var description by remember {
-        mutableStateOf(
-            existingDraft?.transaction?.description
-                ?: replacesVoidedTx?.transaction?.description
-                ?: prefillDescription
-        )
-    }
-    var counterparty by remember { mutableStateOf(existingDraft?.transaction?.counterparty.orEmpty()) }
-    var notes by remember { mutableStateOf(existingDraft?.transaction?.notes.orEmpty()) }
+    val initialCatId = currentCategoryOptions.firstOrNull {
+        it.id == (existingDraft?.transaction?.categoryId ?: prefillCategoryId ?: replacesVoidedTx?.transaction?.categoryId)
+    }?.id ?: currentCategoryOptions.firstOrNull()?.id.orEmpty()
+    var categoryId by remember(selectedType, currentCategoryOptions) { mutableStateOf(initialCatId) }
+    var activityId by remember { mutableStateOf(initialActivityId) }
+    var description by remember { mutableStateOf(initialDescVal) }
+    var counterparty by remember { mutableStateOf(initialCounterpartyVal) }
+    var notes by remember { mutableStateOf(initialNotesVal) }
     val pendingAttachments = remember { mutableStateListOf<PendingAttachmentInput>() }
     var localError by remember { mutableStateOf<String?>(null) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+
+    val hasUnsavedChanges = selectedType != initialSelectedType ||
+        amountRaw != initialAmountRaw ||
+        txDate != initialDateVal ||
+        primaryAccountId != initialPrimaryAcc ||
+        (selectedType == TransactionType.TRANSFER && secondaryAccountId != initialSecondaryAcc) ||
+        activityId != initialActivityId ||
+        description != initialDescVal ||
+        counterparty != initialCounterpartyVal ||
+        notes != initialNotesVal ||
+        pendingAttachments.isNotEmpty()
+
+    fun handleRequestClose() {
+        if (hasUnsavedChanges) {
+            showDiscardConfirm = true
+        } else {
+            onDismiss()
+        }
+    }
+
+    fun submitAsDraft() {
+        when (val parsed = MoneyFormatter.parseRupiah(amountRaw)) {
+            is DomainResult.Failure -> {
+                showDiscardConfirm = false
+                localError = parsed.error.message
+            }
+            is DomainResult.Success -> {
+                showDiscardConfirm = false
+                onSubmit(
+                    SaveFinancialTransactionCommand(
+                        existingDraftId = existingDraft?.transaction?.id,
+                        type = selectedType,
+                        transactionDate = txDate,
+                        amount = parsed.data,
+                        primaryAccountId = primaryAccountId,
+                        secondaryAccountId = if (selectedType == TransactionType.TRANSFER) secondaryAccountId else null,
+                        categoryId = if (selectedType == TransactionType.TRANSFER) null else categoryId,
+                        activityId = if (selectedType == TransactionType.EXPENSE) activityId else null,
+                        counterparty = counterparty,
+                        description = description,
+                        notes = notes,
+                        postImmediately = false,
+                        replacesTransactionId = replacesVoidedTx?.transaction?.id,
+                        pendingAttachments = pendingAttachments.toList()
+                    )
+                )
+            }
+        }
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { handleRequestClose() },
         title = {
             Text(
                 when {
@@ -486,11 +526,50 @@ fun TransactionFormDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+            TextButton(onClick = { handleRequestClose() }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                 Text("Batal")
             }
         }
     )
+
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text("Batalkan perubahan?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Form transaksi sudah diubah tetapi belum disimpan. Pilih tindakan yang diinginkan.")
+            },
+            confirmButton = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = { submitAsDraft() },
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("SIMPAN DRAFT", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showDiscardConfirm = false
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = c.expenseRed),
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("BUANG PERUBAHAN", fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(
+                        onClick = { showDiscardConfirm = false },
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("LANJUTKAN EDIT", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable

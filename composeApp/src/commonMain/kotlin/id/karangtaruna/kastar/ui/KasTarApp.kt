@@ -15,6 +15,9 @@ import id.karangtaruna.kastar.domain.model.*
 import id.karangtaruna.kastar.domain.repository.CsvImportPreview
 import id.karangtaruna.kastar.domain.validation.DateAndInputValidator
 import id.karangtaruna.kastar.report.ReportExporters
+import id.karangtaruna.kastar.ui.navigation.BackActionResult
+import id.karangtaruna.kastar.ui.navigation.KasTarNavigationState
+import id.karangtaruna.kastar.ui.platform.BackNavigationController
 import id.karangtaruna.kastar.ui.platform.NoOpSystemFileActions
 import id.karangtaruna.kastar.ui.platform.PickedDeviceFile
 import id.karangtaruna.kastar.ui.platform.SystemFileActions
@@ -33,7 +36,8 @@ enum class MainNavTab(val label: String) {
 @Composable
 fun KasTarApp(
     container: KasTarContainer,
-    fileActions: SystemFileActions = NoOpSystemFileActions
+    fileActions: SystemFileActions = NoOpSystemFileActions,
+    backNavigationController: BackNavigationController = remember { BackNavigationController() }
 ) {
     var refreshTick by remember { mutableStateOf(0) }
     fun triggerRefresh() { refreshTick++ }
@@ -41,7 +45,10 @@ fun KasTarApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     fun notifyUser(msg: String) {
-        scope.launch { snackbarHostState.showSnackbar(msg) }
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(msg)
+        }
     }
 
     val today = remember(refreshTick) { container.timeAndIdProvider.todayLocalDate() }
@@ -81,13 +88,20 @@ fun KasTarApp(
     var setupError by remember { mutableStateOf<String?>(null) }
     var pinError by remember { mutableStateOf<String?>(null) }
 
-    var selectedTab by remember { mutableStateOf(MainNavTab.BERANDA) }
-    var lainnyaSection by remember { mutableStateOf(LainnyaSection.HUB) }
+    // State navigasi & back stack terpusat
+    var navState by remember { mutableStateOf(KasTarNavigationState()) }
+    fun navigateToTab(target: MainNavTab) {
+        navState = navState.navigateToTab(target)
+    }
+    fun navigateToLainnyaSection(section: LainnyaSection) {
+        navState = navState.navigateToLainnyaSection(section)
+    }
 
     // State Form & Detail Transaksi
     var showTxForm by remember { mutableStateOf(false) }
     var txFormType by remember { mutableStateOf(TransactionType.INCOME) }
     var editingDraft by remember { mutableStateOf<TransactionDetail?>(null) }
+    var returnToDetailTxIdAfterForm by remember { mutableStateOf<String?>(null) }
     var replacingVoided by remember { mutableStateOf<TransactionDetail?>(null) }
     var prefillAmount by remember { mutableStateOf<Long?>(null) }
     var prefillAccId by remember { mutableStateOf<String?>(null) }
@@ -119,6 +133,62 @@ fun KasTarApp(
     var pendingCsvType by remember { mutableStateOf(CsvImportType.MEMBERS) }
     var pendingCsvFile by remember { mutableStateOf<PickedDeviceFile?>(null) }
     var csvPreview by remember { mutableStateOf<CsvImportPreview?>(null) }
+
+    // Handler Back Android terpusat yang selalu membaca state terbaru via rememberUpdatedState
+    val latestBackHandler by rememberUpdatedState(
+        newValue = {
+            when {
+                // Setup awal: jangan lewati atau keluar aplikasi
+                organization == null -> {
+                    setupError = "Selesaikan pengaturan awal terlebih dahulu untuk menggunakan KasTar."
+                    true
+                }
+                // Konsolidasi operator lama: pertahankan layar sampai dipilih
+                ambiguousCandidates != null && activeOperator == null -> {
+                    true
+                }
+                // Layar kunci PIN: jangan lewati keamanan PIN atau tutup aplikasi
+                activeOperator != null && activeOperator.hasPinConfigured && unlockedOperatorId != activeOperator.id -> {
+                    pinError = "Masukkan PIN Bendahara untuk membuka buku kas."
+                    true
+                }
+                // Tutup dialog/overlay aktif di dalam KasTar
+                latestReceipt != null -> {
+                    latestReceipt = null
+                    true
+                }
+                inspectingTransactionId != null -> {
+                    inspectingTransactionId = null
+                    true
+                }
+                pendingRestorePreview != null -> {
+                    pendingRestorePreview = null
+                    pendingRestoreFile = null
+                    true
+                }
+                csvPreview != null -> {
+                    csvPreview = null
+                    pendingCsvFile = null
+                    true
+                }
+                else -> {
+                    val (nextState, result) = navState.navigateBack()
+                    navState = nextState
+                    if (result is BackActionResult.StayAtBeranda) {
+                        notifyUser("Anda berada di Beranda. Gunakan tombol Home untuk berpindah aplikasi.")
+                    }
+                    true
+                }
+            }
+        }
+    )
+
+    DisposableEffect(backNavigationController) {
+        backNavigationController.setHandler { latestBackHandler() }
+        onDispose {
+            backNavigationController.setHandler(null)
+        }
+    }
 
     KasTarTheme(
         darkThemePreference = policy.darkThemePreference,
@@ -212,6 +282,7 @@ fun KasTarApp(
         fun openFreshTxForm(type: TransactionType) {
             txFormType = type
             editingDraft = null
+            returnToDetailTxIdAfterForm = null
             replacingVoided = null
             prefillAmount = null
             prefillAccId = null
@@ -244,26 +315,26 @@ fun KasTarApp(
             bottomBar = {
                 NavigationBar {
                     NavigationBarItem(
-                        selected = selectedTab == MainNavTab.BERANDA,
-                        onClick = { selectedTab = MainNavTab.BERANDA },
+                        selected = navState.selectedTab == MainNavTab.BERANDA,
+                        onClick = { navigateToTab(MainNavTab.BERANDA) },
                         icon = { Icon(Icons.Default.Dashboard, contentDescription = null) },
                         label = { Text("Beranda") }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == MainNavTab.TRANSAKSI,
-                        onClick = { selectedTab = MainNavTab.TRANSAKSI },
+                        selected = navState.selectedTab == MainNavTab.TRANSAKSI,
+                        onClick = { navigateToTab(MainNavTab.TRANSAKSI) },
                         icon = { Icon(Icons.Default.SwapVert, contentDescription = null) },
                         label = { Text("Transaksi") }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == MainNavTab.IURAN,
-                        onClick = { selectedTab = MainNavTab.IURAN },
+                        selected = navState.selectedTab == MainNavTab.IURAN,
+                        onClick = { navigateToTab(MainNavTab.IURAN) },
                         icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null) },
                         label = { Text("Iuran") }
                     )
                     NavigationBarItem(
-                        selected = selectedTab == MainNavTab.LAINNYA,
-                        onClick = { selectedTab = MainNavTab.LAINNYA },
+                        selected = navState.selectedTab == MainNavTab.LAINNYA,
+                        onClick = { navigateToTab(MainNavTab.LAINNYA) },
                         icon = { Icon(Icons.Default.Widgets, contentDescription = null) },
                         label = { Text("Lainnya") }
                     )
@@ -271,16 +342,15 @@ fun KasTarApp(
             }
         ) { innerPadding ->
             Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                when (selectedTab) {
+                when (navState.selectedTab) {
                     MainNavTab.BERANDA -> {
                         if (dashboardSummary != null) {
                             BerandaScreen(
                                 summary = dashboardSummary,
                                 onQuickAddTransaction = { openFreshTxForm(it) },
-                                onOpenDuesTab = { selectedTab = MainNavTab.IURAN },
+                                onOpenDuesTab = { navigateToTab(MainNavTab.IURAN) },
                                 onOpenBackupScreen = {
-                                    selectedTab = MainNavTab.LAINNYA
-                                    lainnyaSection = LainnyaSection.BACKUP_RESTORE
+                                    navigateToLainnyaSection(LainnyaSection.BACKUP_RESTORE)
                                 },
                                 onShareCashSummary = {
                                     val rep = currentReport ?: container.generateReport(defaultMonthBounds.first, defaultMonthBounds.second).getOrNull()
@@ -330,6 +400,8 @@ fun KasTarApp(
 
                     MainNavTab.IURAN -> {
                         IuranScreen(
+                            subTabIndex = navState.iuranSubTab,
+                            onSelectSubTab = { idx -> navState = navState.selectIuranSubTab(idx) },
                             currentPeriodKey = duesPeriodKey,
                             onPeriodKeyChange = { duesPeriodKey = it },
                             duesTypes = duesTypes,
@@ -421,8 +493,8 @@ fun KasTarApp(
 
                     MainNavTab.LAINNYA -> {
                         LainnyaScreen(
-                            activeSection = lainnyaSection,
-                            onSelectSection = { lainnyaSection = it },
+                            activeSection = navState.lainnyaSection,
+                            onSelectSection = { section -> navigateToLainnyaSection(section) },
                             organization = organization,
                             operator = operator,
                             policy = policy,
@@ -714,11 +786,19 @@ fun KasTarApp(
                 onPickAttachment = { cb ->
                     fileActions.pickFileFromDevice(arrayOf("image/*", "application/pdf")) { cb(it) }
                 },
-                onDismiss = { showTxForm = false },
+                onDismiss = {
+                    showTxForm = false
+                    val backToDetail = returnToDetailTxIdAfterForm
+                    returnToDetailTxIdAfterForm = null
+                    if (backToDetail != null) {
+                        inspectingTransactionId = backToDetail
+                    }
+                },
                 onSubmit = { cmd ->
                     when (val res = container.saveTransaction(cmd)) {
                         is DomainResult.Success -> {
                             showTxForm = false
+                            returnToDetailTxIdAfterForm = null
                             txFormError = null
                             triggerRefresh()
                             notifyUser(
@@ -745,6 +825,7 @@ fun KasTarApp(
                     errorMessage = txDetailError,
                     onDismiss = { inspectingTransactionId = null },
                     onEditDraft = {
+                        returnToDetailTxIdAfterForm = detail.transaction.id
                         inspectingTransactionId = null
                         editingDraft = detail
                         replacingVoided = null
